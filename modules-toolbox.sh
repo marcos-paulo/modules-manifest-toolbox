@@ -23,7 +23,7 @@
 
 set -euo pipefail
 
-MODULES_TOOLBOX_VERSION="0.2.0"
+MODULES_TOOLBOX_VERSION="0.3.0"
 
 PATH_SCRIPT=$(dirname "$(readlink -f "${BASH_SOURCE[0]:-$0}")")
 MANIFEST="${MODULES_MANIFEST:-$PATH_SCRIPT/modules-manifest.txt}"
@@ -55,11 +55,99 @@ function resolver_caminho(){
 
 # --- módulos ---------------------------------------------------------------
 
+# Retorna 0 se a ref for uma BRANCH do remoto (não tag nem commit).
+# Qualquer falha na consulta (rede, url, ref vazia) retorna 1, e quem chama
+# cai no comportamento antigo.
+function ref_eh_branch_remota(){
+  local url="$1" ref="$2"
+  [ -n "$ref" ] || return 1
+  git ls-remote --exit-code --heads "$url" "refs/heads/$ref" &>/dev/null
+}
+
+# Clone single-branch só busca a branch original. Se a ref for outra branch do
+# remoto, inclui ela no refspec do origin (o fetch seguinte passa a trazê-la).
+function incluir_branch_no_origin(){
+  local dir="$1" url="$2" ref="$3"
+  if ref_eh_branch_remota "$url" "$ref" && ! refspec_ja_no_origin "$dir" "$ref"; then
+    git -C "$dir" remote set-branches --add origin "$ref"
+  fi
+}
+
+# Retorna 0 se a branch já está coberta por remote.origin.fetch: ou o refspec
+# exato dela, ou o curinga '+refs/heads/*:refs/remotes/origin/*' (clone completo).
+# O 'set-branches --add' não deduplica, então quem chama checa antes.
+# Guarda a saída numa variável (sem pipe) pra o pipefail não atrapalhar
+# quando a chave não existe.
+function refspec_ja_no_origin(){
+  local dir="$1" ref="$2" atuais
+  atuais=$(git -C "$dir" config --get-all remote.origin.fetch || true)
+  grep -qxF -e "+refs/heads/$ref:refs/remotes/origin/$ref" \
+    -e "+refs/heads/*:refs/remotes/origin/*" <<< "$atuais"
+}
+
+# Avisa (sem mudar nada) quando o clone tem branches além da 'ref' do manifest.
+# Só vale pra ref que é branch do remoto; ref vazia/tag/commit = clone completo
+# de propósito, sem aviso. Nunca falha: o aviso não muda o código de saída.
+function avisar_branches_extras(){
+  local nome="$1" dir="$2" url="$3" ref="${4:-}"
+  ref_eh_branch_remota "$url" "$ref" || return 0
+  local nomes extras total exemplos
+  nomes=$({
+    git -C "$dir" for-each-ref --format='%(refname)' refs/remotes/origin \
+      | sed 's#^refs/remotes/origin/##'
+    git -C "$dir" for-each-ref --format='%(refname)' refs/heads \
+      | sed 's#^refs/heads/##'
+  } | sort -u || true)
+  extras=$(awk -v r="$ref" '$0!="" && $0!="HEAD" && $0!=r' <<< "$nomes")
+  [ -n "$extras" ] || return 0
+  total=$(awk 'END{print NR}' <<< "$extras")
+  exemplos=$(head -n 3 <<< "$extras" | paste -sd, - | sed 's/,/, /g')
+  [ "$total" -gt 3 ] && exemplos="$exemplos, ..."
+  log "$nome: AVISO: além de '$ref' existem $total branch(es) a mais neste clone (ex.: $exemplos). Nada foi apagado. Se quiser só a branch pedida, apague a pasta '$dir' e rode 'clone' de novo."
+  return 0
+}
+
+# Retorna 0 se a ref (branch, tag ou commit) já resolve num commit local.
+# Aceita também 'origin/<ref>', que é como uma branch só-remota aparece.
+function ref_resolve_local(){
+  local dir="$1" ref="$2"
+  git -C "$dir" rev-parse -q --verify "${ref}^{commit}" &>/dev/null \
+    || git -C "$dir" rev-parse -q --verify "origin/${ref}^{commit}" &>/dev/null
+}
+
+# Garante que a ref (tag ou commit) existe localmente. Clone single-branch só
+# traz o histórico de uma branch; tag/commit de outra linha de histórico precisa
+# ser buscado. Ref vazia ou já presente: não faz nada (nenhum fetch).
+# Falha de rede não derruba o script. Retorna 1 se a ref continua inexistente.
+function garantir_ref_local(){
+  local nome="$1" dir="$2" ref="${3:-}"
+  [ -n "$ref" ] || return 0
+  ref_resolve_local "$dir" "$ref" && return 0
+  git -C "$dir" fetch --quiet origin --tags 2>/dev/null || true
+  ref_resolve_local "$dir" "$ref" && return 0
+  git -C "$dir" fetch --quiet origin "$ref" 2>/dev/null || true
+  ref_resolve_local "$dir" "$ref" && return 0
+  log "$nome: ref '$ref' não existe no remoto (nem como branch, tag ou commit)"
+  return 1
+}
+
+function url_do_origin(){
+  git -C "$1" remote get-url origin
+}
+
 function clonar_modulo(){
   local nome="$1" url="$2" ref="${3:-}"
   local dir="$MODULES_DIR/$nome"
   if [ -d "$dir/.git" ]; then
     log "$nome: já clonado, pulando (use 'update' pra atualizar)"
+    avisar_branches_extras "$nome" "$dir" "$url" "$ref"
+    return 0
+  fi
+  if ref_eh_branch_remota "$url" "$ref"; then
+    # ref é branch: traz só ela, sem as outras branches (histórico completo dela)
+    log "$nome: clonando só a branch '$ref' de $url"
+    git clone --quiet --single-branch --branch "$ref" "$url" "$dir"
+    avisar_branches_extras "$nome" "$dir" "$url" "$ref"
     return 0
   fi
   log "$nome: clonando de $url"
@@ -78,13 +166,19 @@ function atualizar_modulo(){
     return 0
   fi
   log "$nome: atualizando"
+  incluir_branch_no_origin "$dir" "$url" "$ref"
   git -C "$dir" fetch --quiet origin
+  garantir_ref_local "$nome" "$dir" "$ref" || {
+    log "$nome: pulando este módulo (nada foi alterado)"
+    return 0
+  }
   local alvo_ref="$ref"
   if [ -z "$alvo_ref" ]; then
     alvo_ref=$(git -C "$dir" remote show origin | awk '/HEAD branch/ {print $NF}')
   fi
   git -C "$dir" checkout --quiet "$alvo_ref"
   git -C "$dir" pull --quiet origin "$alvo_ref" 2>/dev/null || true
+  avisar_branches_extras "$nome" "$dir" "$url" "$ref"
 }
 
 # --- remotos extras ---------------------------------------------------------
@@ -154,10 +248,17 @@ function criar_worktree(){
     log "$modulo: worktree já existe em '$pasta_resolvida', pulando (use 'update')"
     return 0
   fi
+  incluir_branch_no_origin "$dir" "$(url_do_origin "$dir")" "$ref"
+  git -C "$dir" fetch --quiet origin 2>/dev/null || true
+  if ! garantir_ref_local "$modulo" "$dir" "$ref"; then
+    log "$modulo: pulando worktree '$pasta_resolvida'"
+    return 0
+  fi
   flags_worktree_relativo
   log "$modulo: criando worktree em '$pasta_resolvida' (ref: $ref)"
-  if ! git -C "$dir" worktree add --quiet "${GIT_WORKTREE_FLAGS_RELATIVO[@]}" "$pasta_resolvida" "$ref"; then
-    log "$modulo: falha ao criar worktree em '$pasta_resolvida' (ref '$ref' já em uso em outro worktree?), pulando"
+  local erro
+  if ! erro=$(git -C "$dir" worktree add --quiet "${GIT_WORKTREE_FLAGS_RELATIVO[@]}" "$pasta_resolvida" "$ref" 2>&1); then
+    log "$modulo: falha ao criar worktree em '$pasta_resolvida' (ref '$ref' inexistente ou já em uso em outro worktree), pulando. git: $erro"
     return 0
   fi
 }
@@ -172,12 +273,18 @@ function atualizar_worktree(){
     return 0
   fi
   log "$modulo: atualizando worktree em '$pasta_resolvida'"
+  incluir_branch_no_origin "$dir" "$(url_do_origin "$dir")" "$ref"
   if ! git -C "$dir" fetch --quiet origin; then
     log "$modulo: falha no fetch pro worktree '$pasta_resolvida', pulando"
     return 0
   fi
-  if ! git -C "$pasta_resolvida" checkout --quiet "$ref"; then
-    log "$modulo: falha ao mudar worktree '$pasta_resolvida' pra ref '$ref' (ref já em uso em outro worktree?), pulando"
+  if ! garantir_ref_local "$modulo" "$dir" "$ref"; then
+    log "$modulo: pulando worktree '$pasta_resolvida'"
+    return 0
+  fi
+  local erro
+  if ! erro=$(git -C "$pasta_resolvida" checkout --quiet "$ref" 2>&1); then
+    log "$modulo: falha ao mudar worktree '$pasta_resolvida' pra ref '$ref' (ref inexistente ou já em uso em outro worktree), pulando. git: $erro"
     return 0
   fi
   git -C "$pasta_resolvida" pull --quiet origin "$ref" 2>/dev/null || true

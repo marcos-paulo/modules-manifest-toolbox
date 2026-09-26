@@ -37,6 +37,10 @@ dele pro formato). Depois:
 ./modules-toolbox.sh --version              # mostra a versão do script
 ```
 
+Se a `ref` do módulo for uma branch do remoto, o clone traz só essa
+branch (`git clone --single-branch`), sem baixar as outras. Tag, commit
+ou ref vazia continuam clonando tudo e fazendo checkout.
+
 Módulos são clonados direto na raiz do projeto, em `<nome>/` (não numa
 pasta `modules/` única). Adicione o nome de cada módulo ao `.gitignore`
 do seu projeto -- eles não são submódulo git:
