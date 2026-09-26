@@ -41,6 +41,47 @@ Se a `ref` do módulo for uma branch do remoto, o clone traz só essa
 branch (`git clone --single-branch`), sem baixar as outras. Tag, commit
 ou ref vazia continuam clonando tudo e fazendo checkout.
 
+### Clone de uma branch só: o que muda no dia a dia
+
+- **Troca de ref:** se você mudar a ref no manifest pra outra branch, o
+  `update` passa a buscar essa branch também. O clone não vira completo
+  sozinho.
+- **Tag ou commit que não está no clone:** se a ref (ou a ref de um
+  worktree) não existir localmente, o script busca as tags e depois a
+  própria ref no remoto, e tenta de novo. Se ela não existir no remoto,
+  o script avisa a causa e pula só aquele módulo ou worktree. Os
+  seguintes continuam.
+- **Branches a mais:** se o clone já tiver mais branches do que a pedida
+  (por exemplo, um clone completo feito antes), o script avisa quantas
+  são e dá alguns nomes. **Nada é apagado.** Pra ficar só com a branch
+  pedida, apague a pasta do módulo e rode `clone` de novo.
+- **Rede:** cada `clone` e `update` com ref faz uma consulta a mais ao
+  remoto (`git ls-remote`) pra saber se a ref é branch. Sem rede, o
+  script cai no clone completo e o aviso de branches extras não aparece.
+- **Commit por hash avulso:** buscar um hash que nenhuma tag ou branch
+  alcança depende de o servidor permitir. Em repositório local (`file://`)
+  funciona. Em GitHub e GitLab costuma funcionar, mas isso não foi testado.
+
+### Url `@remote:<nome>@`
+
+No campo url de `modulo` e `remoto`, `@remote:<nome>@` vale a url do
+remoto `<nome>` do repositório onde mora o manifest
+(`git remote get-url <nome>`). Exemplo: `@remote:origin@`.
+
+- **Pra que serve:** módulo que vive no mesmo servidor do projeto, por
+  exemplo uma branch órfã do próprio repo. O manifest funciona igual no
+  GitHub e num servidor interno, sem fixar o endereço.
+- **Sem o remoto:** o script para antes de mexer em qualquer coisa e
+  explica o que falta. Só acontece se o manifest usar o marcador.
+- **Sem atalho:** o nome do remoto sempre aparece escrito
+  (`@remote:origin@`), pra ficar claro de onde a url vem.
+
+### Falha em um módulo não para os outros
+
+Se o clone, o fetch ou o checkout de um módulo falhar (rede fora, ref
+que não existe...), o script avisa, segue com os próximos e, no fim,
+lista o que falhou e sai com código 1. Nada do que deu certo é desfeito.
+
 Módulos são clonados direto na raiz do projeto, em `<nome>/` (não numa
 pasta `modules/` única). Adicione o nome de cada módulo ao `.gitignore`
 do seu projeto -- eles não são submódulo git:

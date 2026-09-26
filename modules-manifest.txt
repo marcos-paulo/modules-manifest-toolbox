@@ -12,14 +12,16 @@
 #   - nome: pasta onde o módulo é clonado, direto na raiz do projeto
 #     (<nome>/, ao lado deste manifest) -- adicione esse nome ao
 #     .gitignore do projeto, já que não é submódulo git
-#   - url:  endereço git do módulo (https ou ssh) -- vira o remoto "origin"
+#   - url:  endereço git do módulo (https ou ssh) -- vira o remoto "origin".
+#           Pode ser @remote:<nome>@ (ex.: @remote:origin@): vale a url
+#           desse remoto do repositório onde mora este manifest (veja abaixo)
 #   - ref:  opcional. branch, tag ou commit. Se omitida, usa o branch
 #           padrão do remoto (HEAD)
 #
 # remoto (opcional, pode ter várias por módulo):
 #   - nome-do-modulo: precisa bater com um "nome" de uma linha modulo
 #   - nome-do-remoto: nome do remote git (ex.: fork, upstream)
-#   - url: endereço git do remoto extra
+#   - url: endereço git do remoto extra (também aceita @remote:<nome>@)
 #
 # worktree (opcional, pode ter várias por módulo):
 #   - nome-do-modulo: precisa bater com um "nome" de uma linha modulo
@@ -30,6 +32,13 @@
 # (pra criar worktrees do PRÓPRIO repositório onde mora este manifest --
 # não de um módulo clonado -- use o modules-toolbox-self-worktrees.sh, que
 # tem seu próprio manifest, self-worktrees-manifest.txt)
+#
+# @remote:<nome>@ (ex.: @remote:origin@): troca pela saída de
+# "git remote get-url <nome>" do repo onde este manifest mora. Serve pra
+# módulo que vive no mesmo servidor do projeto (ex.: uma branch órfã do
+# próprio repo): o manifest funciona em qualquer máquina, GitHub ou servidor
+# interno, sem fixar o endereço. Sem esse remoto, o script para com uma
+# mensagem de erro.
 #
 # Linhas em branco e iniciadas com # são ignoradas.
 #

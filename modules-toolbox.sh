@@ -19,11 +19,19 @@
 #
 # Formato do manifest: ver modules-manifest.txt (linhas "modulo"/"remoto"/"worktree").
 #
+# Marcador @remote:<nome>@ (ex.: @remote:origin@): no campo url de "modulo"
+# e "remoto", vale a url do remoto <nome> do repositório onde mora o
+# manifest. Útil pra módulos que vivem no mesmo servidor do projeto (ex.:
+# branch órfã do próprio repo), sem fixar o endereço no manifest.
+#
+# Falha em um módulo (clone, fetch, checkout...) não impede os próximos: o
+# script segue, lista os que falharam no fim e sai com código 1.
+#
 # Licença: MIT (ver LICENSE).
 
 set -euo pipefail
 
-MODULES_TOOLBOX_VERSION="0.3.0"
+MODULES_TOOLBOX_VERSION="0.4.0"
 
 PATH_SCRIPT=$(dirname "$(readlink -f "${BASH_SOURCE[0]:-$0}")")
 MANIFEST="${MODULES_MANIFEST:-$PATH_SCRIPT/modules-manifest.txt}"
@@ -33,6 +41,43 @@ function log(){
   echo "[modules-toolbox] $*" >&2
 }
 
+# Nomes (e etapas) que falharam; main imprime o resumo e sai com 1 se houver.
+FALHAS=()
+# Pares "nome<TAB>url" dos remotos do repo do manifest citados em
+# @remote:<nome>@; só preenchido se o manifest usar o marcador.
+REMOTOS_DO_PROJETO=""
+
+# Roda um passo (função + args) sem derrubar o script. Se falhar, guarda
+# o rótulo em FALHAS e segue. Dentro de função chamada assim o set -e não
+# vale, então os passos que podem falhar usam '|| return 1' explícito.
+function tentar(){
+  local rotulo="$1"; shift
+  if ! "$@"; then
+    log "$rotulo: FALHOU, seguindo com os próximos"
+    FALHAS+=("$rotulo")
+  fi
+  return 0
+}
+
+# Se o manifest usa @remote:<nome>@, descobre a url de cada remoto citado no
+# repo onde ele mora. Remoto inexistente (ou manifest fora de repo git): erro
+# claro e sai.
+function resolver_remotos_do_projeto(){
+  local nomes nome url dir
+  nomes=$(grep -vE '^[[:space:]]*(#|$)' "$MANIFEST" \
+    | grep -oE '@remote:[^@[:space:]]+@' | sort -u || true)
+  [ -n "$nomes" ] || return 0
+  dir=$(dirname "$(readlink -f "$MANIFEST")")
+  while read -r nome; do
+    nome="${nome#@remote:}"; nome="${nome%@}"
+    if ! url=$(git -C "$dir" remote get-url "$nome" 2>/dev/null); then
+      log "o manifest usa @remote:$nome@, mas '$dir' não está num repo git com o remoto '$nome'. Troque o marcador por uma url ou adicione o remoto (git remote add $nome <url>)"
+      exit 1
+    fi
+    REMOTOS_DO_PROJETO+="$nome	$url"$'\n'
+  done <<< "$nomes"
+}
+
 # Imprime, por linha, os campos (sem a palavra-chave) de todas as linhas do
 # tipo pedido ("modulo", "remoto" ou "worktree"), ignorando comentários e
 # linhas vazias.
@@ -40,7 +85,17 @@ function linhas_do_tipo(){
   local tipo="$1"
   [ -f "$MANIFEST" ] || { log "manifest não encontrado: $MANIFEST"; exit 1; }
   grep -vE '^[[:space:]]*(#|$)' "$MANIFEST" \
-    | awk -v t="$tipo" '$1==t { $1=""; sub(/^[ \t]+/,""); print }'
+    | awk -v t="$tipo" -v r="$REMOTOS_DO_PROJETO" '
+        BEGIN {
+          n = split(r, linhas, "\n")
+          for (k=1; k<=n; k++) {
+            if (split(linhas[k], par, "\t") == 2) mapa["@remote:" par[1] "@"] = par[2]
+          }
+        }
+        $1==t {
+          for (i=2; i<=NF; i++) if ($i in mapa) $i=mapa[$i]
+          $1=""; sub(/^[ \t]+/,""); print
+        }'
 }
 
 # Resolve um caminho relativo a partir da raiz do projeto (onde fica o
@@ -146,15 +201,15 @@ function clonar_modulo(){
   if ref_eh_branch_remota "$url" "$ref"; then
     # ref é branch: traz só ela, sem as outras branches (histórico completo dela)
     log "$nome: clonando só a branch '$ref' de $url"
-    git clone --quiet --single-branch --branch "$ref" "$url" "$dir"
+    git clone --quiet --single-branch --branch "$ref" "$url" "$dir" || return 1
     avisar_branches_extras "$nome" "$dir" "$url" "$ref"
     return 0
   fi
   log "$nome: clonando de $url"
-  git clone --quiet "$url" "$dir"
+  git clone --quiet "$url" "$dir" || return 1
   if [ -n "$ref" ]; then
     log "$nome: checkout $ref"
-    git -C "$dir" checkout --quiet "$ref"
+    git -C "$dir" checkout --quiet "$ref" || return 1
   fi
 }
 
@@ -166,8 +221,8 @@ function atualizar_modulo(){
     return 0
   fi
   log "$nome: atualizando"
-  incluir_branch_no_origin "$dir" "$url" "$ref"
-  git -C "$dir" fetch --quiet origin
+  incluir_branch_no_origin "$dir" "$url" "$ref" || return 1
+  git -C "$dir" fetch --quiet origin || return 1
   garantir_ref_local "$nome" "$dir" "$ref" || {
     log "$nome: pulando este módulo (nada foi alterado)"
     return 0
@@ -176,7 +231,7 @@ function atualizar_modulo(){
   if [ -z "$alvo_ref" ]; then
     alvo_ref=$(git -C "$dir" remote show origin | awk '/HEAD branch/ {print $NF}')
   fi
-  git -C "$dir" checkout --quiet "$alvo_ref"
+  git -C "$dir" checkout --quiet "$alvo_ref" || return 1
   git -C "$dir" pull --quiet origin "$alvo_ref" 2>/dev/null || true
   avisar_branches_extras "$nome" "$dir" "$url" "$ref"
 }
@@ -195,21 +250,21 @@ function aplicar_remoto(){
     url_atual=$(git -C "$dir" remote get-url "$nome_remoto")
     if [ "$url_atual" != "$url" ]; then
       log "$modulo: atualizando url do remoto '$nome_remoto'"
-      git -C "$dir" remote set-url "$nome_remoto" "$url"
+      git -C "$dir" remote set-url "$nome_remoto" "$url" || return 1
     fi
   else
     log "$modulo: adicionando remoto '$nome_remoto' ($url)"
-    git -C "$dir" remote add "$nome_remoto" "$url"
+    git -C "$dir" remote add "$nome_remoto" "$url" || return 1
   fi
 }
 
 function atualizar_remoto(){
   local modulo="$1" nome_remoto="$2" url="$3"
-  aplicar_remoto "$modulo" "$nome_remoto" "$url"
+  aplicar_remoto "$modulo" "$nome_remoto" "$url" || return 1
   local dir="$MODULES_DIR/$modulo"
   [ -d "$dir/.git" ] || return 0
   log "$modulo: fetch do remoto '$nome_remoto'"
-  git -C "$dir" fetch --quiet "$nome_remoto"
+  git -C "$dir" fetch --quiet "$nome_remoto" || return 1
 }
 
 # --- worktrees ---------------------------------------------------------------
@@ -248,7 +303,7 @@ function criar_worktree(){
     log "$modulo: worktree já existe em '$pasta_resolvida', pulando (use 'update')"
     return 0
   fi
-  incluir_branch_no_origin "$dir" "$(url_do_origin "$dir")" "$ref"
+  incluir_branch_no_origin "$dir" "$(url_do_origin "$dir")" "$ref" || return 1
   git -C "$dir" fetch --quiet origin 2>/dev/null || true
   if ! garantir_ref_local "$modulo" "$dir" "$ref"; then
     log "$modulo: pulando worktree '$pasta_resolvida'"
@@ -273,7 +328,7 @@ function atualizar_worktree(){
     return 0
   fi
   log "$modulo: atualizando worktree em '$pasta_resolvida'"
-  incluir_branch_no_origin "$dir" "$(url_do_origin "$dir")" "$ref"
+  incluir_branch_no_origin "$dir" "$(url_do_origin "$dir")" "$ref" || return 1
   if ! git -C "$dir" fetch --quiet origin; then
     log "$modulo: falha no fetch pro worktree '$pasta_resolvida', pulando"
     return 0
@@ -309,6 +364,9 @@ function main(){
       ;;
   esac
 
+  [ -f "$MANIFEST" ] || { log "manifest não encontrado: $MANIFEST"; exit 1; }
+  resolver_remotos_do_projeto
+
   mkdir -p "$MODULES_DIR"
 
   local encontrou_alvo=0
@@ -319,32 +377,37 @@ function main(){
     fi
     encontrou_alvo=1
     if [ "$comando" = "clone" ]; then
-      clonar_modulo "$nome" "$url" "$ref"
+      tentar "$nome" clonar_modulo "$nome" "$url" "$ref"
     else
-      atualizar_modulo "$nome" "$url" "$ref"
+      tentar "$nome" atualizar_modulo "$nome" "$url" "$ref"
     fi
   done < <(linhas_do_tipo modulo)
 
   while read -r modulo nome_remoto url; do
     [ -n "$alvo" ] && [ "$modulo" != "$alvo" ] && continue
     if [ "$comando" = "clone" ]; then
-      aplicar_remoto "$modulo" "$nome_remoto" "$url"
+      tentar "$modulo (remoto $nome_remoto)" aplicar_remoto "$modulo" "$nome_remoto" "$url"
     else
-      atualizar_remoto "$modulo" "$nome_remoto" "$url"
+      tentar "$modulo (remoto $nome_remoto)" atualizar_remoto "$modulo" "$nome_remoto" "$url"
     fi
   done < <(linhas_do_tipo remoto)
 
   while read -r modulo pasta ref; do
     [ -n "$alvo" ] && [ "$modulo" != "$alvo" ] && continue
     if [ "$comando" = "clone" ]; then
-      criar_worktree "$modulo" "$pasta" "$ref"
+      tentar "$modulo (worktree $pasta)" criar_worktree "$modulo" "$pasta" "$ref"
     else
-      atualizar_worktree "$modulo" "$pasta" "$ref"
+      tentar "$modulo (worktree $pasta)" atualizar_worktree "$modulo" "$pasta" "$ref"
     fi
   done < <(linhas_do_tipo worktree)
 
   if [ -n "$alvo" ] && [ "$encontrou_alvo" -eq 0 ]; then
     log "módulo '$alvo' não encontrado no manifest"
+    exit 1
+  fi
+
+  if [ "${#FALHAS[@]}" -gt 0 ]; then
+    log "${#FALHAS[@]} etapa(s) falharam: $(printf '%s; ' "${FALHAS[@]}" | sed 's/; $//')"
     exit 1
   fi
 }
