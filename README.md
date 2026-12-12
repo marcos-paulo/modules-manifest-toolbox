@@ -43,6 +43,15 @@ ou ref vazia continuam clonando tudo e fazendo checkout.
 
 ### Clone de uma branch só: o que muda no dia a dia
 
+- **Ref que não existe:** se a ref do `modulo` não for branch nem tag do
+  remoto, o `clone` falha direto e **não clona nada**. Antes ele clonava
+  a branch padrão (a `main`) e só então falhava no checkout.
+  - Hash de commit é a exceção: o script não consegue conferir um hash
+    antes de clonar. Ele clona, tenta o checkout e, se o hash não
+    existir, apaga o clone que acabou de fazer (só esse).
+  - Sem rede, o script também falha direto: não dá pra saber se a ref
+    existe.
+
 - **Troca de ref:** se você mudar a ref no manifest pra outra branch, o
   `update` passa a buscar essa branch também. O clone não vira completo
   sozinho.

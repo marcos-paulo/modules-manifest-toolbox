@@ -27,11 +27,13 @@
 # Falha em um módulo (clone, fetch, checkout...) não impede os próximos: o
 # script segue, lista os que falharam no fim e sai com código 1.
 #
+# Ref que não existe no remoto: o clone falha direto, sem clonar a branch padrão.
+#
 # Licença: MIT (ver LICENSE).
 
 set -euo pipefail
 
-MODULES_TOOLBOX_VERSION="0.4.0"
+MODULES_TOOLBOX_VERSION="0.5.0"
 
 PATH_SCRIPT=$(dirname "$(readlink -f "${BASH_SOURCE[0]:-$0}")")
 MANIFEST="${MODULES_MANIFEST:-$PATH_SCRIPT/modules-manifest.txt}"
@@ -119,6 +121,19 @@ function ref_eh_branch_remota(){
   git ls-remote --exit-code --heads "$url" "refs/heads/$ref" &>/dev/null
 }
 
+# Retorna 0 se a ref for uma TAG do remoto. Mesma regra de falha da função acima.
+function ref_eh_tag_remota(){
+  local url="$1" ref="$2"
+  [ -n "$ref" ] || return 1
+  git ls-remote --exit-code --tags "$url" "refs/tags/$ref" &>/dev/null
+}
+
+# Retorna 0 se a ref tem cara de hash de commit (7 a 40 hexadecimais). Um hash avulso
+# não dá pra conferir no remoto antes de clonar, então só esse caso clona sem checar.
+function ref_parece_commit(){
+  [[ "$1" =~ ^[0-9a-fA-F]{7,40}$ ]]
+}
+
 # Clone single-branch só busca a branch original. Se a ref for outra branch do
 # remoto, inclui ela no refspec do origin (o fetch seguinte passa a trazê-la).
 function incluir_branch_no_origin(){
@@ -198,6 +213,12 @@ function clonar_modulo(){
     avisar_branches_extras "$nome" "$dir" "$url" "$ref"
     return 0
   fi
+  if [ -z "$ref" ]; then
+    # sem ref: branch padrão do remoto
+    log "$nome: clonando de $url"
+    git clone --quiet "$url" "$dir" || return 1
+    return 0
+  fi
   if ref_eh_branch_remota "$url" "$ref"; then
     # ref é branch: traz só ela, sem as outras branches (histórico completo dela)
     log "$nome: clonando só a branch '$ref' de $url"
@@ -205,11 +226,20 @@ function clonar_modulo(){
     avisar_branches_extras "$nome" "$dir" "$url" "$ref"
     return 0
   fi
+  if ! ref_eh_tag_remota "$url" "$ref" && ! ref_parece_commit "$ref"; then
+    # não clona nada: antes, caía no clone completo e deixava a pasta na branch padrão
+    log "$nome: ref '$ref' não existe em $url (nem como branch, nem como tag), nada foi clonado (ou o remoto não respondeu)"
+    return 1
+  fi
+  # tag, ou hash de commit (que só dá pra conferir depois de clonar)
   log "$nome: clonando de $url"
   git clone --quiet "$url" "$dir" || return 1
-  if [ -n "$ref" ]; then
-    log "$nome: checkout $ref"
-    git -C "$dir" checkout --quiet "$ref" || return 1
+  log "$nome: checkout $ref"
+  if ! git -C "$dir" checkout --quiet "$ref"; then
+    # não deixa um clone na branch padrão, que não é o que o manifest pediu
+    log "$nome: ref '$ref' não existe nesse repositório, removendo o clone que acabou de ser feito"
+    [ -n "$dir" ] && [ -d "$dir/.git" ] && rm -rf -- "$dir"
+    return 1
   fi
 }
 
