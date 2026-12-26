@@ -52,7 +52,7 @@
 
 set -euo pipefail
 
-MODULES_TOOLBOX_VERSION="0.5.0"
+MODULES_TOOLBOX_VERSION="0.5.1"
 
 PATH_SCRIPT=$(dirname "$(readlink -f "${BASH_SOURCE[0]:-$0}")")
 MANIFEST="${MODULES_MANIFEST:-$PATH_SCRIPT/modules-manifest.txt}"
